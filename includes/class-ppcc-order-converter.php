@@ -133,30 +133,8 @@ class PPCC_Order_Converter {
         $this->convert_order_taxes( $order, $conversion_rate, $decimals );
         $this->convert_order_fees( $order, $conversion_rate, $decimals );
         
-        // Update total - make sure it's properly formatted for PayPal
-        // The stored conversion rate is correctly defined as 1 shop_currency = X target_currency
-        // So we simply multiply by the conversion rate (not divide)
-        $original_total = $order->get_total();
-        $new_total = $this->format_converted_price( $original_total * $conversion_rate, $decimals );
-        
-        // Log the conversion with detailed calculation info
-        if ( function_exists( 'ppcc_log' ) ) {
-            ppcc_log( sprintf( 
-                'Order total conversion: %s %s * %s = %s %s (decimals: %s, is integer: %s, expected: %s %s)',
-                $original_total,
-                $shop_currency,
-                $conversion_rate,
-                $new_total,
-                $target_currency,
-                $decimals,
-                (is_int($new_total) ? 'yes' : 'no'),
-                number_format($original_total * $conversion_rate, $decimals),
-                $target_currency
-            ), 'debug' );
-        }
-        
-        // Set the new total
-        $order->set_total( $new_total );
+        // Recalculate the order total from the converted components and save
+        $this->recalculate_and_save_order_total( $order, $decimals );
         
         // Save the order
         $order->save();
@@ -171,7 +149,7 @@ class PPCC_Order_Converter {
                 $conversion_rate,
                 $order->get_meta( '_ppcc_original_total' ),
                 $shop_currency,
-                $new_total,
+                $order->get_total(),
                 $target_currency
             ) );
         }
@@ -274,16 +252,16 @@ class PPCC_Order_Converter {
             $new_total_tax = $this->format_converted_price( $original_total_tax * $conversion_rate, $decimals );
             
             // Store the original values as meta
-            wc_update_order_item_meta( $item_id, '_ppcc_original_subtotal', $original_subtotal );
-            wc_update_order_item_meta( $item_id, '_ppcc_original_total', $original_total );
-            wc_update_order_item_meta( $item_id, '_ppcc_original_subtotal_tax', $original_subtotal_tax );
-            wc_update_order_item_meta( $item_id, '_ppcc_original_total_tax', $original_total_tax );
+            $item->update_meta_data( '_ppcc_original_subtotal', $original_subtotal );
+            $item->update_meta_data( '_ppcc_original_total', $original_total );
+            $item->update_meta_data( '_ppcc_original_subtotal_tax', $original_subtotal_tax );
+            $item->update_meta_data( '_ppcc_original_total_tax', $original_total_tax );
             
-            // Update the item with new values
-            wc_update_order_item_meta( $item_id, '_line_subtotal', $new_subtotal );
-            wc_update_order_item_meta( $item_id, '_line_total', $new_total );
-            wc_update_order_item_meta( $item_id, '_line_subtotal_tax', $new_subtotal_tax );
-            wc_update_order_item_meta( $item_id, '_line_tax', $new_total_tax );
+            // Update the item with new values using proper setters
+            $item->set_subtotal( $new_subtotal );
+            $item->set_total( $new_total );
+            $item->set_subtotal_tax( $new_subtotal_tax );
+            $item->set_total_tax( $new_total_tax );
         }
     }
     
@@ -299,22 +277,28 @@ class PPCC_Order_Converter {
             $decimals = wc_get_price_decimals();
         }
         
-        foreach ( $order->get_shipping_methods() as $shipping_id => $shipping ) {
+        foreach ( $order->get_shipping_methods() as $shipping ) {
             // Get original amounts
             $original_cost = $shipping->get_total();
             $original_tax = $shipping->get_total_tax();
             
             // Convert to target currency - simply multiply by conversion rate
             $new_cost = $this->format_converted_price( $original_cost * $conversion_rate, $decimals );
-            $new_tax = $this->format_converted_price( $original_tax * $conversion_rate, $decimals );
             
             // Store the original values as meta
-            wc_update_order_item_meta( $shipping_id, '_ppcc_original_cost', $original_cost );
-            wc_update_order_item_meta( $shipping_id, '_ppcc_original_tax', $original_tax );
+            $shipping->update_meta_data( '_ppcc_original_cost', $original_cost );
+            $shipping->update_meta_data( '_ppcc_original_tax', $original_tax );
             
             // Update the shipping with new values
-            wc_update_order_item_meta( $shipping_id, 'cost', $new_cost );
-            wc_update_order_item_meta( $shipping_id, 'total_tax', $new_tax );
+            $shipping->set_total( $new_cost );
+
+            $taxes = $shipping->get_taxes();
+            if (!empty($taxes['total'])) {
+                foreach ($taxes['total'] as $tax_rate_id => $tax_amount) {
+                    $taxes['total'][$tax_rate_id] = $this->format_converted_price($tax_amount * $conversion_rate, $decimals);
+                }
+                $shipping->set_taxes($taxes);
+            }
         }
     }
     
@@ -331,7 +315,7 @@ class PPCC_Order_Converter {
         }
         
         // Get tax items and update them
-        foreach ( $order->get_items( 'tax' ) as $tax_id => $tax_item ) {
+        foreach ( $order->get_items( 'tax' ) as $tax_item ) {
             // Get original amounts
             $original_tax_amount = $tax_item->get_tax_total();
             $original_shipping_tax_amount = $tax_item->get_shipping_tax_total();
@@ -341,12 +325,12 @@ class PPCC_Order_Converter {
             $new_shipping_tax_amount = $this->format_converted_price( $original_shipping_tax_amount * $conversion_rate, $decimals );
             
             // Store the original values as meta
-            wc_update_order_item_meta( $tax_id, '_ppcc_original_tax_amount', $original_tax_amount );
-            wc_update_order_item_meta( $tax_id, '_ppcc_original_shipping_tax_amount', $original_shipping_tax_amount );
+            $tax_item->update_meta_data( '_ppcc_original_tax_amount', $original_tax_amount );
+            $tax_item->update_meta_data( '_ppcc_original_shipping_tax_amount', $original_shipping_tax_amount );
             
             // Update the tax item with new values
-            wc_update_order_item_meta( $tax_id, 'tax_amount', $new_tax_amount );
-            wc_update_order_item_meta( $tax_id, 'shipping_tax_amount', $new_shipping_tax_amount );
+            $tax_item->set_tax_total( $new_tax_amount );
+            $tax_item->set_shipping_tax_total( $new_shipping_tax_amount );
         }
     }
     
@@ -362,7 +346,7 @@ class PPCC_Order_Converter {
             $decimals = wc_get_price_decimals();
         }
         
-        foreach ( $order->get_fees() as $fee_id => $fee ) {
+        foreach ( $order->get_fees() as $fee ) {
             // Get original amounts
             $original_amount = $fee->get_total();
             $original_tax = $fee->get_total_tax();
@@ -372,12 +356,12 @@ class PPCC_Order_Converter {
             $new_tax = $this->format_converted_price( $original_tax * $conversion_rate, $decimals );
             
             // Store the original values as meta
-            wc_update_order_item_meta( $fee_id, '_ppcc_original_amount', $original_amount );
-            wc_update_order_item_meta( $fee_id, '_ppcc_original_tax', $original_tax );
+            $fee->update_meta_data( '_ppcc_original_amount', $original_amount );
+            $fee->update_meta_data( '_ppcc_original_tax', $original_tax );
             
             // Update the fee with new values
-            wc_update_order_item_meta( $fee_id, '_line_total', $new_amount );
-            wc_update_order_item_meta( $fee_id, '_line_tax', $new_tax );
+            $fee->set_total( $new_amount );
+            $fee->set_total_tax( $new_tax );
         }
     }
     
@@ -655,5 +639,39 @@ class PPCC_Order_Converter {
      */
     private function is_paypal_gateway( $payment_method ) {
         return ppcc_is_paypal_gateway( $payment_method );
+    }
+
+    /**
+     * Recalculate and save the order total from its components.
+     *
+     * @param WC_Order $order The order object.
+     * @param int      $decimals The number of decimals for formatting.
+     */
+    private function recalculate_and_save_order_total( $order, $decimals ) {
+        $new_total = 0;
+
+        // Sum totals from all items
+        foreach ( $order->get_items() as $item ) {
+            $new_total += $item->get_total();
+        }
+
+        // Sum totals from all fees
+        foreach ( $order->get_fees() as $fee ) {
+            $new_total += $fee->get_total();
+        }
+
+        // Sum totals from all shipping
+        foreach ( $order->get_shipping_methods() as $shipping ) {
+            $new_total += $shipping->get_total();
+        }
+
+        // Add all taxes
+        foreach ( $order->get_items( 'tax' ) as $tax_item ) {
+            $new_total += $tax_item->get_tax_total();
+            $new_total += $tax_item->get_shipping_tax_total();
+        }
+
+        // Format the final total and set it
+        $order->set_total( $this->format_converted_price( $new_total, $decimals ) );
     }
 }

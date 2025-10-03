@@ -459,7 +459,9 @@ class PPCC_Checkout {
             $converted_shipping_total = $shipping_total * $conversion_rate;
             $converted_fee_total = $fee_total * $conversion_rate;
             $converted_tax_total = $tax_total * $conversion_rate;
-            $converted_total = $total * $conversion_rate;
+
+            // To avoid rounding errors, calculate the total from the sum of converted parts
+            $converted_total = $converted_cart_total + $converted_shipping_total + $converted_fee_total + $converted_tax_total;
             
             // Log the actual values for debugging
             ppcc_log('Direct conversion: ' . $cart_contents_total . ' ZAR at rate ' . $conversion_rate . ' = ' . 
